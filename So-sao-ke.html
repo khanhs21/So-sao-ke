@@ -1839,6 +1839,13 @@
       ];
       let discoveredModelsCache = null;
 
+      window.addEventListener('unhandledrejection', ev => {
+        try { toast('⚠️ Có lỗi nhỏ: ' + String((ev.reason && ev.reason.message) || ev.reason || '').slice(0, 80)); } catch (_) {}
+      });
+      window.addEventListener('error', ev => {
+        try { toast('⚠️ Có lỗi nhỏ: ' + String(ev.message || '').slice(0, 80)); } catch (_) {}
+      });
+
       let A = 'car';
       let viewMode = 'all';
       let db = { car: [], game: [] };
@@ -1916,7 +1923,10 @@
       }
 
       function lsSet(k, v) {
-        try { localStorage.setItem(k, v); } catch (_) {}
+        try { localStorage.setItem(k, v); return true; } catch (_) {
+          try { toast('⚠️ Không lưu được dữ liệu (bộ nhớ trình duyệt đầy). Hãy bấm Sao lưu ngay!'); } catch (__) {}
+          return false;
+        }
       }
 
       function toast(msg, showUndo = false) {
@@ -1995,7 +2005,7 @@
         updateUndoUI();
       }
 
-      function extractCodesFromText(text) {
+      function extractCodesFromText(text, loose = true) {
         const raw = String(text || '').toUpperCase();
         const found = new Set();
         const re = /\b(?:MNGT\d{2,5}|KDH\/\/\d{2,4}|PR-\d{2,4}[A-Z0-9-]*|TH\d{2,4})\b/g;
@@ -2005,10 +2015,12 @@
         }
         if (A === 'car') {
           // v10.1: nhận mã hãng dính trong câu, vd "MINIGT1219 + ship 20.900" hoặc "bán MINIGT1216 250k"
-          const re2 = /\b[A-Z]{2,8}-?\d{2,5}[A-Z]{0,2}\b/g;
-          let m2;
-          while ((m2 = re2.exec(raw)) !== null) {
-            found.add(m2[0]);
+          if (loose) {
+            const re2 = /\b[A-Z]{2,8}-?\d{2,5}[A-Z]{0,2}\b/g;
+            let m2;
+            while ((m2 = re2.exec(raw)) !== null) {
+              found.add(m2[0]);
+            }
           }
           // v10: nhận cả mã hãng khác (INNO64, TW64, HW123...) khi nằm riêng giữa các dấu phẩy
           String(text || '').split(/[,;|]+/).forEach(part => {
@@ -2018,11 +2030,15 @@
             }
           });
         }
-        return Array.from(found);
+        return Array.from(new Set(Array.from(found).map(normCode)));
+      }
+
+      function normCode(c) {
+        return String(c || '').toUpperCase().replace(/^MINIGT(?=\d)/, 'MNGT');
       }
 
       function splitMatchedCodes(v) {
-        return String(v || '').split(/\s*[,;]\s*/).map(x => x.trim().toUpperCase()).filter(Boolean);
+        return String(v || '').split(/\s*[,;]\s*/).map(x => normCode(x.trim())).filter(Boolean);
       }
 
       function getLotStats(lotTx, allRows) {
@@ -2222,6 +2238,7 @@
             seedDemoIfEmpty();
           }
         } catch (_) {
+          try { const bad = lsGet(DK); if (bad) lsSet(DK + '_corrupt_backup', bad); } catch (__) {}
           db = { car: [], game: [] };
         }
       }
@@ -3006,7 +3023,12 @@
             startScanProgress(A === 'game' ? 'Đang nén ảnh Acc Game...' : 'Đang nén ảnh mã xe...', mode);
             const b64 = shrink(im, 860, 0.76).split(',')[1];
             setScanProgress(25, 'Đang gửi ảnh nhận diện...');
-            await runItemScan(b64, key);
+            try {
+              await runItemScan(b64, key);
+            } catch (itemErr) {
+              stopScanProgress(false);
+              toast('⚠️ Quét mã xe gặp lỗi, dữ liệu sổ vẫn nguyên. Bạn thử lại hoặc nhập tay nhé.');
+            }
           }
         };
         im.src = dataUrl;
@@ -3104,7 +3126,7 @@
         });
       }
 
-      async function runOfflineTesseractOcr(base64Jpeg, onProgress) {
+      async function runOfflineTesseractOcr(base64Jpeg, onProgress, lang = 'vie+eng') {
         if (typeof onProgress === 'function') {
           onProgress(74, 'Đang tải bộ đọc Offline dự phòng...');
         }
@@ -3113,7 +3135,7 @@
           onProgress(80, 'Đang quét chữ Offline trên máy...');
         }
         const processedDataUrl = await preprocessImageForOcr(base64Jpeg);
-        const result = await TesseractLib.recognize(processedDataUrl, 'vie+eng', {
+        const result = await TesseractLib.recognize(processedDataUrl, lang, {
           logger: m => {
             if (m && m.status === 'recognizing text' && typeof m.progress === 'number' && typeof onProgress === 'function') {
               const mapped = 80 + Math.round(m.progress * 16);
@@ -3258,7 +3280,7 @@
       function parseCarCodeFromOcr(ocrText) {
         const raw = String(ocrText || '');
         const upper = raw.toUpperCase();
-        const codes = extractCodesFromText(upper);
+        const codes = extractCodesFromText(upper, false);
         if (codes.length > 0) return codes[0];
 
         if (/POP\s*RACE|PR64/i.test(upper)) {
@@ -3713,7 +3735,7 @@
           try {
             const ocrText = await runOfflineTesseractOcr(base64Img, (pct, msg) => {
               setScanProgress(pct, msg);
-            });
+            }, 'eng');
             finalCode = isGame
               ? ocrText.split(/\r?\n/).map(s => s.trim()).filter(Boolean).slice(0, 2).join(' - ')
               : parseCarCodeFromOcr(ocrText);
